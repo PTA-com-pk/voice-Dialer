@@ -1,0 +1,12 @@
+node_modules
+.env
+.env.*
+dist
+build
+.DS_Store
+*.log
+coverage
+tmp
+*.tmp
+npm-debug.log*
+

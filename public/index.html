@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Browser Dialer & SMS</title>
+    <link rel="stylesheet" href="/styles.css" />
+    <script src="https://sdk.twilio.com/js/client/v1.14/twilio.js"></script>
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="logo">
+          <span class="logo-dot"></span>
+          Voice
+        </div>
+        <div class="topbar-status">
+          Status:
+          <span id="status-value">Connecting…</span>
+        </div>
+        <div class="profile">
+          <div class="profile-avatar">U</div>
+          <div class="profile-meta">
+            <span>Signed in as</span>
+            <strong id="identity-label">—</strong>
+          </div>
+        </div>
+      </header>
+
+      <div class="main-layout">
+        <aside class="sidebar">
+          <nav>
+            <button class="nav-item active">
+              <span class="icon">📞</span>
+              Calls
+            </button>
+            <button class="nav-item">
+              <span class="icon">💬</span>
+              Messages
+            </button>
+            <button class="nav-item">
+              <span class="icon">📁</span>
+              Voicemail
+            </button>
+            <button class="nav-item">
+              <span class="icon">➕</span>
+              New
+            </button>
+          </nav>
+        </aside>
+
+        <div class="content-columns">
+          <section class="activity-column">
+            <div class="list-card">
+              <div class="section-header">
+                <h2>Recent Calls</h2>
+                <span class="hint">Auto-refreshing</span>
+              </div>
+              <ul id="call-log"></ul>
+            </div>
+
+            <div class="list-card">
+              <div class="section-header">
+                <h2>Messages</h2>
+                <span class="hint">Auto-refreshing</span>
+              </div>
+              <ul id="sms-log"></ul>
+            </div>
+          </section>
+
+          <section class="detail-column">
+            <div class="card dialer-card">
+              <div class="card-header">
+                <h2>Dialer</h2>
+                <span>Call any number worldwide</span>
+              </div>
+              <label class="field">
+                <span>Number</span>
+                <input id="phone-number" type="tel" placeholder="+1 555 123 4567" />
+              </label>
+
+              <div class="keypad" id="keypad">
+                <button data-value="1">1<span>·</span></button>
+                <button data-value="2">2<span>ABC</span></button>
+                <button data-value="3">3<span>DEF</span></button>
+                <button data-value="4">4<span>GHI</span></button>
+                <button data-value="5">5<span>JKL</span></button>
+                <button data-value="6">6<span>MNO</span></button>
+                <button data-value="7">7<span>PQRS</span></button>
+                <button data-value="8">8<span>TUV</span></button>
+                <button data-value="9">9<span>WXYZ</span></button>
+                <button data-value="*">*</button>
+                <button data-value="0">0<span>+</span></button>
+                <button data-value="#">#</button>
+                <button data-action="clear" class="wide">Clear</button>
+                <button data-action="backspace" class="wide">⌫</button>
+              </div>
+
+              <div class="call-actions">
+                <button id="call-btn" class="primary pill">Call</button>
+                <button id="hangup-btn" class="danger pill" disabled>Hang Up</button>
+              </div>
+
+              <div class="incoming-actions">
+                <button id="answer-btn" class="secondary pill" disabled>Answer</button>
+                <button id="reject-btn" class="ghost pill" disabled>Reject</button>
+              </div>
+            </div>
+
+            <div class="card messaging-card">
+              <div class="card-header">
+                <h2>Text Message</h2>
+                <span>Send SMS via Twilio</span>
+              </div>
+
+              <label class="field">
+                <span>Send to</span>
+                <input id="sms-number" type="tel" placeholder="+1 555 123 4567" />
+              </label>
+              <label class="field">
+                <span>Message</span>
+                <textarea
+                  id="sms-body"
+                  rows="4"
+                  maxlength="1000"
+                  placeholder="Type your message"
+                ></textarea>
+              </label>
+              <div class="sms-actions">
+                <button id="sms-send-btn" class="primary pill">Send</button>
+                <p id="sms-status" class="status small"></p>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      let device;
+      let activeConnection = null;
+      let pendingConnection = null;
+
+      const statusEl = document.getElementById("status-value");
+      const identityEl = document.getElementById("identity-label");
+      const callBtn = document.getElementById("call-btn");
+      const hangupBtn = document.getElementById("hangup-btn");
+      const answerBtn = document.getElementById("answer-btn");
+      const rejectBtn = document.getElementById("reject-btn");
+      const phoneInput = document.getElementById("phone-number");
+      const smsStatus = document.getElementById("sms-status");
+      const smsLog = document.getElementById("sms-log");
+      const callLog = document.getElementById("call-log");
+
+      function setStatus(message) {
+        statusEl.textContent = message;
+      }
+
+      function toggleCallButtons(onCall) {
+        callBtn.disabled = onCall;
+        hangupBtn.disabled = !onCall;
+      }
+
+      function resetIncomingActions() {
+        pendingConnection = null;
+        answerBtn.disabled = true;
+        rejectBtn.disabled = true;
+        answerBtn.onclick = null;
+        rejectBtn.onclick = null;
+      }
+
+      async function setupDevice() {
+        try {
+          const response = await fetch("/token");
+          const data = await response.json();
+
+          identityEl.textContent = data.identity;
+
+          device = new Twilio.Device(data.token, {
+            debug: false,
+          });
+
+          device.on("ready", () => setStatus("Ready"));
+          device.on("error", (error) => setStatus(`Error: ${error.message}`));
+          device.on("connect", (connection) => {
+            activeConnection = connection;
+            setStatus("On call");
+            toggleCallButtons(true);
+            resetIncomingActions();
+          });
+          device.on("disconnect", () => {
+            activeConnection = null;
+            setStatus("Idle");
+            toggleCallButtons(false);
+            resetIncomingActions();
+          });
+          device.on("incoming", (connection) => {
+            pendingConnection = connection;
+            setStatus(`Incoming call from ${connection.parameters.From || "Unknown"}`);
+            answerBtn.disabled = false;
+            rejectBtn.disabled = false;
+
+            answerBtn.onclick = () => {
+              connection.accept();
+              resetIncomingActions();
+            };
+
+            rejectBtn.onclick = () => {
+              connection.reject();
+              setStatus("Call rejected");
+              resetIncomingActions();
+            };
+          });
+        } catch (error) {
+          setStatus("Failed to get token");
+          console.error(error);
+        }
+      }
+
+      callBtn.addEventListener("click", () => {
+        const number = phoneInput.value.trim();
+        if (!number) {
+          setStatus("Enter a number to call");
+          return;
+        }
+
+        if (!device) {
+          setStatus("Device not ready");
+          return;
+        }
+
+        device.connect({ To: number });
+      });
+
+      hangupBtn.addEventListener("click", () => {
+        if (activeConnection) {
+          activeConnection.disconnect();
+        }
+        device.disconnectAll();
+      });
+
+      document
+        .getElementById("keypad")
+        .addEventListener("click", (event) => {
+          const { value } = event.target.dataset;
+          const action = event.target.dataset.action;
+
+          if (value) {
+            phoneInput.value += value;
+          }
+
+          if (action === "clear") {
+            phoneInput.value = "";
+          }
+
+          if (action === "backspace") {
+            phoneInput.value = phoneInput.value.slice(0, -1);
+          }
+        });
+
+      document.getElementById("sms-send-btn").addEventListener("click", sendSms);
+
+      async function sendSms() {
+        const to = document.getElementById("sms-number").value.trim();
+        const body = document.getElementById("sms-body").value.trim();
+
+        if (!to || !body) {
+          smsStatus.textContent = "Enter a number and message.";
+          return;
+        }
+
+        smsStatus.textContent = "Sending…";
+
+        try {
+          const response = await fetch("/sms/send", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ to, body }),
+          });
+
+          if (!response.ok) {
+            throw new Error("Failed to send");
+          }
+
+          document.getElementById("sms-body").value = "";
+          smsStatus.textContent = "Message sent.";
+          fetchSmsHistory();
+        } catch (error) {
+          smsStatus.textContent = "Error sending message.";
+        }
+      }
+
+      async function fetchSmsHistory() {
+        try {
+          const response = await fetch("/sms/messages?limit=50");
+          const messages = await response.json();
+
+          smsLog.innerHTML = "";
+          messages
+            .slice()
+            .reverse()
+            .forEach((message) => {
+              const item = document.createElement("li");
+              item.className = message.direction;
+              item.innerHTML = `
+                <strong>${message.direction === "inbound" ? "From" : "To"} ${
+                message.direction === "inbound" ? message.from : message.to
+              }</strong>
+                <span>${new Date(message.date).toLocaleString()}</span>
+                <p>${message.body}</p>
+              `;
+              smsLog.appendChild(item);
+            });
+        } catch (error) {
+          console.error("Failed to load SMS history", error);
+        }
+      }
+
+      async function fetchCallHistory() {
+        try {
+          const response = await fetch("/calls/logs?limit=50");
+          const calls = await response.json();
+
+          callLog.innerHTML = "";
+          calls
+            .slice()
+            .reverse()
+            .forEach((call) => {
+              const item = document.createElement("li");
+              item.className = call.direction === "inbound" ? "inbound" : "outbound";
+              item.innerHTML = `
+                <strong>${call.direction === "inbound" ? "From" : "To"} ${
+                call.direction === "inbound" ? call.from : call.to
+              }</strong>
+                <span>${new Date(call.date).toLocaleString()} — ${call.status}</span>
+              `;
+              callLog.appendChild(item);
+            });
+        } catch (error) {
+          console.error("Failed to load call history", error);
+        }
+      }
+
+      function refreshLogs() {
+        fetchSmsHistory();
+        fetchCallHistory();
+      }
+
+      setInterval(refreshLogs, 5000);
+      refreshLogs();
+      setupDevice();
+    </script>
+  </body>
+</html>
+
